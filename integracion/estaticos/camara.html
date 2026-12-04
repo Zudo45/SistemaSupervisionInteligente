@@ -78,8 +78,8 @@
 
     <label for="calidad">Calidad</label>
     <select id="calidad">
-      <option value="640">Rápida (640 px, menos datos)</option>
-      <option value="960" selected>Normal (960 px)</option>
+      <option value="640" selected>Rápida (640 px, recomendada)</option>
+      <option value="960">Normal (960 px)</option>
       <option value="1280">Alta (1280 px, más datos)</option>
     </select>
 
@@ -104,8 +104,8 @@
   "use strict";
 
   const MODO = "__MODO__";            // "servidor" o "local" (lo reemplaza el servidor)
-  const FPS_OBJETIVO = 8;
-  const CALIDAD_JPEG = 0.72;
+  const FPS_OBJETIVO = 10;
+  const CALIDAD_JPEG = 0.7;
 
   const $ = (id) => document.getElementById(id);
   const video = $("video"), boton = $("boton"), lista = $("lista");

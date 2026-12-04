@@ -7,6 +7,7 @@
 import os
 import sys
 import json
+import time
 import base64
 import socket
 from datetime import datetime
@@ -219,6 +220,8 @@ def pedir_clave_servidor():
         with st.form("clave_servidor"):
 
             clave = st.text_input("Clave", type="password")
+            nombre = st.text_input("Tu nombre", max_chars=24,
+                                   placeholder="Para que los demás sepan quién maneja la cámara")
 
             if st.form_submit_button("Ingresar", width="stretch", type="primary"):
 
@@ -231,6 +234,7 @@ def pedir_clave_servidor():
                     if rol:
                         st.session_state["rol"] = rol
                         st.session_state["clave_acceso"] = clave.strip()
+                        st.session_state["nombre"] = nombre.strip() or "Alguien"
                         st.rerun()
                     _intentos_fallidos().setdefault(ip, []).append(datetime.now().timestamp())
                     st.error("Clave incorrecta")
@@ -643,6 +647,87 @@ RUTA_LOGO = next(
     None
 )
 
+SEGUNDOS_PRESENTE = 30
+
+
+@st.cache_resource
+def _presentes():
+
+    return {}
+
+
+def mi_nombre():
+
+    if not despliegue.MODO_SERVIDOR and es_anfitrion():
+        return "Laptop anfitriona"
+
+    return st.session_state.get("nombre") or "Alguien"
+
+
+@st.fragment(run_every=10.0)
+def quienes_estan():
+    """
+    Cuantas personas tienen la pagina abierta (cada una avisa cada 10 s).
+    """
+
+    import uuid
+
+    ahora = time.time()
+    sid = st.session_state.setdefault("id_sesion", uuid.uuid4().hex)
+    presentes = _presentes()
+    presentes[sid] = (ahora, mi_nombre())
+
+    for clave in [k for k, (t, _) in list(presentes.items()) if ahora - t > SEGUNDOS_PRESENTE]:
+        presentes.pop(clave, None)
+
+    nombres = sorted({n for _, n in presentes.values()})
+    st.caption(f":material/group: **{len(presentes)} conectado{'s' if len(presentes) != 1 else ''}**: "
+               + ", ".join(nombres))
+
+
+def anotar_cambio(texto):
+    """
+    Deja dicho quien hizo el ultimo cambio de la camara (lo ven todos).
+    """
+
+    obtener_sesion().ultimo_cambio = (mi_nombre(), texto, time.time())
+
+
+def mostrar_ultimo_cambio(sesion):
+
+    cambio = getattr(sesion, "ultimo_cambio", None)
+
+    if not cambio:
+        return
+
+    nombre, texto, momento = cambio
+    segundos = int(time.time() - momento)
+    hace = f"hace {segundos} s" if segundos < 60 else f"hace {segundos // 60} min"
+    st.caption(f":material/history: **{nombre}** {texto} · {hace}")
+
+
+def _al_elegir_camara():
+    """
+    Solo cuando ESTA persona cambia el selector (no cuando otro cambia la
+    camara), para que nadie le devuelva la anterior sin querer.
+    """
+
+    sesion = obtener_sesion()
+    elegida = st.session_state.get(f"fuente_camara_{sesion.fuente}")
+
+    if not elegida or elegida == sesion.fuente:
+        return
+
+    estaba_activa = sesion.activa
+    if estaba_activa:
+        sesion.detener()
+    sesion.fuente = elegida
+    if estaba_activa:
+        sesion.iniciar()
+    anotar_cambio(f"cambió la cámara a {nombre_fuente(elegida)}")
+
+
+
 with st.sidebar:
 
     if RUTA_LOGO:
@@ -673,6 +758,8 @@ with st.sidebar:
     )
 
     st.divider()
+    quienes_estan()
+
     privacidad.control_difuminado(es_anfitrion())
 
     segmentacion = "grabcut"
@@ -1067,20 +1154,16 @@ def elegir_camara():
             f"{PREFIJO_REMOTA}{c['id']}" == fuente for c in camaras_remotas.activas())
         return f"{icono} {nombre_fuente(fuente)}" + ("" if conectada else " (desconectada)")
 
-    elegida = st.selectbox(
+    # La clave del selector cambia con la camara elegida: si otra persona
+    # la cambia, este selector se actualiza en vez de quedarse con la vieja
+    st.selectbox(
         "Cámara que vigila el aula", opciones,
         index=opciones.index(sesion.fuente) if sesion.fuente in opciones else 0,
-        format_func=etiqueta, disabled=not es_anfitrion(), key="fuente_camara"
+        format_func=etiqueta, disabled=not es_anfitrion(),
+        key=f"fuente_camara_{sesion.fuente}", on_change=_al_elegir_camara
     )
 
-    if es_anfitrion() and elegida != sesion.fuente:
-        estaba_activa = sesion.activa
-        if estaba_activa:
-            sesion.detener()
-        sesion.fuente = elegida
-        if estaba_activa:
-            sesion.iniciar()
-        st.rerun()
+    mostrar_ultimo_cambio(sesion)
 
 
 def conectar_dispositivo():
@@ -1149,11 +1232,13 @@ def mostrar_modulo_video():
             if b1.button("Iniciar cámara", icon=":material/play_arrow:", type="primary",
                          width="stretch", disabled=sesion.activa):
                 sesion.iniciar()
+                anotar_cambio(f"inició la cámara ({nombre_fuente(sesion.fuente)})")
                 st.rerun()
 
             if b2.button("Detener cámara", icon=":material/stop:", width="stretch",
                          disabled=not sesion.activa):
                 sesion.detener()
+                anotar_cambio("detuvo la cámara")
                 st.rerun()
 
     c1, c2, c3 = st.columns([1.55, 0.95, 1.55])
