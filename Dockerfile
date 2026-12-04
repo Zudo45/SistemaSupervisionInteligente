@@ -47,6 +47,8 @@ RUN useradd --create-home --uid 1000 sistema \
     && chown -R sistema:sistema /app /opt/modelos /tmp/ultralytics
 
 COPY --chown=sistema:sistema . .
+# Titulo, descripcion y logo al compartir el link (en vez de "Streamlit")
+RUN python docker/personalizar_pagina.py
 RUN mkdir -p resultados video/alertas && chown sistema:sistema resultados video/alertas
 USER sistema
 
