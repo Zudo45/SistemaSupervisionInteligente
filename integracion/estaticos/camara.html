@@ -69,8 +69,8 @@
     <input id="nombre" maxlength="30" autocomplete="off" placeholder="Ej.: Celular de Anderson">
 
     <div id="bloque-clave">
-      <label for="clave">Clave del docente</label>
-      <input id="clave" type="password" autocomplete="off" placeholder="La clave que entrega el docente">
+      <label for="clave">Clave</label>
+      <input id="clave" type="password" autocomplete="off" placeholder="La clave del sistema">
     </div>
 
     <label for="lista">Cámara</label>
@@ -204,7 +204,7 @@
           method: "POST", body: blob, cache: "no-store",
           headers: { "Content-Type": "image/jpeg", "X-Clave": clave }
         });
-        if (r.status === 403) { detener("Clave incorrecta. Pídele la clave al docente.", true); return; }
+        if (r.status === 403) { detener("Clave incorrecta.", true); return; }
         if (!r.ok) throw new Error("HTTP " + r.status);
         enviados++; fallos = 0;
         const fps = enviados / ((performance.now() - inicio) / 1000);
@@ -227,7 +227,7 @@
       return;
     }
     if (MODO === "servidor" && !$("clave").value.trim()) {
-      avisar("Escribe la clave del docente.", true);
+      avisar("Escribe la clave.", true);
       $("clave").focus();
       return;
     }

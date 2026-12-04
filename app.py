@@ -213,7 +213,8 @@ def pedir_clave_servidor():
 
         st.markdown("<div style='height:10vh'></div>", unsafe_allow_html=True)
         st.markdown("## :material/lock: Sistema de Supervisión Inteligente")
-        st.caption("Ingresa la clave del docente para manejar el sistema, o la clave de visita para solo mirar.")
+        st.caption("Ingresa la clave del sistema." if not despliegue.CLAVE_VISITA else
+                   "Ingresa la clave del docente para manejar el sistema, o la clave de visita para solo mirar.")
 
         with st.form("clave_servidor"):
 
@@ -1104,7 +1105,7 @@ def conectar_dispositivo():
             st.link_button("Usar la cámara de este dispositivo", link + (f"#k={clave}" if clave else ""),
                            icon=":material/open_in_new:", width="stretch", type="primary")
             if despliegue.MODO_SERVIDOR:
-                st.caption("En el celular se pide la **clave del docente**.")
+                st.caption("En el celular se pide la **clave del sistema**.")
             elif not datos_tunel():
                 st.caption("Sin link público, solo esta laptop puede compartir su cámara "
                            "(el celular necesita https: inicia con INICIAR.bat).")
