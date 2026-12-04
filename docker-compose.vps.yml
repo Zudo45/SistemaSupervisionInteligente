@@ -1,0 +1,55 @@
+# Despliegue en el VPS detras de Traefik (dokploy-network).
+#   https://${DOMINIO}              -> pagina (8501)
+#   https://${DOMINIO}/video/...    -> video en vivo y camaras de dispositivos (8502)
+#   https://audio.${DOMINIO}        -> AUDIO: microfono de los celulares (8443)
+services:
+  aula:
+    build: .
+    image: aula-inteligente:latest
+    container_name: aula-inteligente
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      SSI_DOMINIO: ${DOMINIO}
+      SSI_VIDEO_PUBLICO: /video
+      SSI_AUDIO_PUBLICO: https://audio.${DOMINIO}
+    volumes:
+      - ./datos/resultados:/app/resultados
+      - ./datos/alertas:/app/video/alertas
+      - ./datos/asistencia:/app/audio/servidor/datos_vps
+    mem_limit: 3g
+    cpus: 2.0
+    networks: [dokploy-network]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=dokploy-network
+      - traefik.http.middlewares.aula-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.aula-https.redirectscheme.permanent=true
+      - traefik.http.middlewares.aula-video-prefijo.stripprefix.prefixes=/video
+      # Pagina
+      - traefik.http.routers.aula-http.rule=Host(`${DOMINIO}`) || Host(`audio.${DOMINIO}`)
+      - traefik.http.routers.aula-http.entrypoints=web
+      - traefik.http.routers.aula-http.middlewares=aula-https
+      - traefik.http.routers.aula-http.service=aula-pagina
+      - traefik.http.routers.aula.rule=Host(`${DOMINIO}`)
+      - traefik.http.routers.aula.entrypoints=websecure
+      - traefik.http.routers.aula.tls.certresolver=letsencrypt
+      - traefik.http.routers.aula.service=aula-pagina
+      - traefik.http.services.aula-pagina.loadbalancer.server.port=8501
+      # Video y camaras
+      - traefik.http.routers.aula-video.rule=Host(`${DOMINIO}`) && PathPrefix(`/video`)
+      - traefik.http.routers.aula-video.entrypoints=websecure
+      - traefik.http.routers.aula-video.tls.certresolver=letsencrypt
+      - traefik.http.routers.aula-video.middlewares=aula-video-prefijo
+      - traefik.http.routers.aula-video.service=aula-video
+      - traefik.http.services.aula-video.loadbalancer.server.port=8502
+      # AUDIO
+      - traefik.http.routers.aula-audio.rule=Host(`audio.${DOMINIO}`)
+      - traefik.http.routers.aula-audio.entrypoints=websecure
+      - traefik.http.routers.aula-audio.tls.certresolver=letsencrypt
+      - traefik.http.routers.aula-audio.service=aula-audio
+      - traefik.http.services.aula-audio.loadbalancer.server.port=8443
+
+networks:
+  dokploy-network:
+    external: true

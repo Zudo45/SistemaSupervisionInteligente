@@ -30,6 +30,8 @@ from modulo_imagen import vigilante
 from integracion.transmision import ServidorVideo
 from integracion.bus_audio import publicar_alerta
 from integracion.privacidad import AJUSTES, difuminar_video
+from integracion import camaras_remotas
+from integracion.despliegue import MODO_SERVIDOR
 
 from configuracion.config import CAMARA, TIEMPO_ALERTA
 from modulos.deteccion import dibujar_detecciones
@@ -59,6 +61,29 @@ def abrir_camara(indice):
         camara.release()
 
     return cv2.VideoCapture(indice)
+
+
+# Fuente de la camara:
+#   "local"          -> camara de la computadora donde corre la pagina
+#   "remota:<id>"    -> camara de un dispositivo conectado (pagina /camara)
+FUENTE_LOCAL = "local"
+PREFIJO_REMOTA = "remota:"
+
+
+def abrir_fuente(fuente):
+
+    if fuente and fuente.startswith(PREFIJO_REMOTA):
+        return camaras_remotas.LectorRemoto(fuente[len(PREFIJO_REMOTA):])
+
+    return abrir_camara(CAMARA)
+
+
+def nombre_fuente(fuente):
+
+    if fuente and fuente.startswith(PREFIJO_REMOTA):
+        return camaras_remotas.nombre_de(fuente[len(PREFIJO_REMOTA):])
+
+    return "Cámara de esta computadora"
 
 
 # Texto por defecto de la esquina del video (editable en la pagina)
@@ -103,6 +128,9 @@ class SesionCamara:
         self.error = None
         self.inicio_sesion = None
 
+        # En el servidor no hay camara propia: se elige un dispositivo
+        self.fuente = None if MODO_SERVIDOR else FUENTE_LOCAL
+
         self.fotograma_jpeg = None
         self.fps = 0.0
         self.detecciones = []
@@ -134,6 +162,11 @@ class SesionCamara:
     def iniciar(self):
 
         if self.activa:
+            return
+
+        if not self.fuente:
+            self.error = "Primero elige qué cámara usar (conecta un dispositivo)."
+            self._anotar(self.error)
             return
 
         if self._hilo and self._hilo.is_alive():
@@ -176,7 +209,9 @@ class SesionCamara:
         if self._detener.is_set():
             return
 
-        camara = abrir_camara(CAMARA)
+        fuente = self.fuente
+        remota = bool(fuente) and fuente.startswith(PREFIJO_REMOTA)
+        camara = abrir_fuente(fuente)
 
         if not camara.isOpened():
             self.error = "No se pudo abrir la camara (puede estar en uso por otro programa)."
@@ -185,7 +220,7 @@ class SesionCamara:
             return
 
         self.inicio_sesion = time.time()
-        self._anotar("Camara iniciada")
+        self._anotar(f"Camara iniciada: {nombre_fuente(fuente)}")
 
         inicio_deteccion = {}
         alerta_generada = {}
@@ -199,7 +234,8 @@ class SesionCamara:
                 correcto, frame = camara.read()
 
                 if not correcto:
-                    self.error = "Se perdio la senal de la camara."
+                    self.error = ("El dispositivo dejó de enviar su cámara (¿se cerró la página o se cortó el internet?)."
+                                  if remota else "Se perdio la senal de la camara.")
                     self._anotar(self.error)
                     break
 

@@ -45,6 +45,11 @@ OPCIONES_POR_DEFECTO = {
 # Umbrales del modo adaptativo
 RUIDO_ALTO = 8.0
 RUIDO_MEDIO = 3.0
+# Por debajo de este ruido la captura ya esta limpia: medido sobre las
+# 28 alertas reales, la mediana 3x3 + enfoque sobre una imagen limpia
+# bajo la confianza del detector y creo detecciones espurias, por eso
+# se deja la imagen tal cual ("primero, no hacer dano").
+RUIDO_DESPRECIABLE = 1.5
 BRILLO_BAJO = 80.0
 NITIDEZ_BAJA = 50.0
 NITIDEZ_MUY_BAJA = 15.0
@@ -90,9 +95,15 @@ def decidir_opciones(calidad):
             f"Ruido moderado (sigma={ruido:.1f}): filtro bilateral, "
             "conserva bordes"
         )
-    else:
+    elif ruido > RUIDO_DESPRECIABLE:
         opciones.update({"ruido": "mediana", "fuerza_ruido": 3})
         decisiones.append(f"Ruido bajo (sigma={ruido:.1f}): filtro de mediana 3x3")
+    else:
+        opciones.update({"ruido": "ninguno"})
+        decisiones.append(
+            f"Ruido despreciable (sigma={ruido:.1f}): sin filtro, la mediana "
+            "borraria detalle fino que usa el detector"
+        )
 
     oscura = brillo < BRILLO_BAJO
     ruidosa = ruido > RUIDO_ALTO
@@ -147,7 +158,14 @@ def decidir_opciones(calidad):
             "mascara de desenfoque (cantidad 0.8, radio 2.5)"
         )
     elif not ruidosa and "nitidez" not in opciones:
-        opciones["nitidez"] = 0.3
+        if ruido > RUIDO_DESPRECIABLE:
+            opciones["nitidez"] = 0.3
+        else:
+            opciones["nitidez"] = 0.0
+            decisiones.append(
+                f"Imagen nitida (var. Laplaciano={nitidez:.0f}): sin realce "
+                "de nitidez"
+            )
 
     return opciones, decisiones
 
@@ -230,7 +248,8 @@ def procesar_frame(paquete, opciones=None):
     # --------------------------------------------------------
 
     verificadas, detecciones_despues = verificar(
-        mejorado, registro["detecciones"], detecciones_capturado
+        mejorado, registro["detecciones"], detecciones_capturado,
+        frame_referencia=original
     )
 
     # --------------------------------------------------------
@@ -277,11 +296,20 @@ def procesar_frame(paquete, opciones=None):
         if o["deteccion"]["clase"] in CLASES_NO_PERMITIDAS
     ]
 
+    # Objetos que superan la verificacion de IMAGEN
+    verificados = [
+        o["deteccion"] for o in objetos
+        if o["deteccion"]["estado"] in ("confirmada", "recuperada")
+    ]
+
     if "alerta" in registro:
         objeto_alerta = registro["alerta"]["objeto"]
         registro["alerta"]["objeto_redetectado"] = any(
             grupo(d["clase"]) == grupo(objeto_alerta)
             for d in registro["detecciones"]
+        )
+        registro["alerta"]["objeto_verificado"] = any(
+            grupo(d["clase"]) == grupo(objeto_alerta) for d in verificados
         )
 
     resumen = {
@@ -291,6 +319,13 @@ def procesar_frame(paquete, opciones=None):
         "objetos_no_permitidos_video": sorted(set(no_permitidos)),
         "recuperadas": estados.count("recuperada"),
         "no_detectadas": estados.count("no_detectada"),
+        "descartadas": estados.count("descartada"),
+        "encontradas_por_imagen": sum(
+            1 for o in objetos if o["deteccion"].get("origen") == "imagen"
+        ),
+        "objetos_no_permitidos_verificados": sorted({
+            d["clase"] for d in verificados if d["clase"] in CLASES_NO_PERMITIDAS
+        }),
         "comparacion_video": comparar_salidas(
             detecciones_capturado, detecciones_despues
         )

@@ -45,6 +45,44 @@ def dibujar_video(imagen, detecciones):
     return salida
 
 
+# Verificacion de IMAGEN: descartado (gris) y encontrado por IMAGEN (verde)
+COLOR_DESCARTADA = (128, 128, 128)
+COLOR_IMAGEN = (60, 180, 60)
+
+
+def dibujar_verificacion(imagen, detecciones, objetos):
+    """
+    Lo que VIDEO detecta en la imagen procesada, con el veredicto de la
+    verificacion de IMAGEN: las cajas descartadas se dibujan en gris y
+    los telefonos que solo encontro IMAGEN, en verde.
+    """
+
+    from modulo_imagen.caracteristicas import iou
+
+    salida = imagen.copy()
+
+    descartadas = [
+        o["deteccion"] for o in objetos if o["deteccion"]["estado"] == "descartada"
+    ]
+
+    for d in detecciones:
+
+        if any(iou(d, x) >= 0.5 and d["clase"] == x["clase"] for x in descartadas):
+            dibujar_caja(salida, d, COLOR_DESCARTADA, f"{d['clase']} descartado")
+        else:
+            dibujar_caja(salida, d, COLOR_VIDEO, f"{d['clase']} {d['confianza']:.2f}")
+
+    for o in objetos:
+
+        d = o["deteccion"]
+
+        if d.get("origen") == "imagen":
+            dibujar_caja(salida, d, COLOR_IMAGEN,
+                         f"{d['clase']} {d['confianza_procesada']:.2f} IMAGEN")
+
+    return salida
+
+
 def superponer_mascara(recorte, mascara, contorno, color=(0, 255, 0)):
 
     salida = recorte.copy()

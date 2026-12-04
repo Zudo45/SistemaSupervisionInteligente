@@ -36,7 +36,8 @@ async def _enviar(evento):
 
     import websockets
 
-    async with websockets.connect(URL_BUS, ssl=_contexto_ssl(), open_timeout=5) as conexion:
+    seguro = {"ssl": _contexto_ssl()} if URL_BUS.startswith("wss://") else {}
+    async with websockets.connect(URL_BUS, open_timeout=5, **seguro) as conexion:
         await conexion.send(json.dumps(evento, ensure_ascii=False))
 
 

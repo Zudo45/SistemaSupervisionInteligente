@@ -18,6 +18,24 @@ CAMPOS_DETECCION = (
 )
 
 
+def _verificacion(objeto):
+    """
+    Datos de la verificacion cruzada y de la segmentacion (claves nuevas,
+    opcionales para quien lee el JSON).
+    """
+
+    deteccion = objeto["deteccion"]
+    verificacion = deteccion.get("verificacion") or {}
+
+    return {
+        "origen": deteccion.get("origen", "video"),
+        "motivo_verificacion": verificacion.get("motivo"),
+        "consenso_coco": verificacion.get("consenso_coco"),
+        "estabilidad_especializado": verificacion.get("estabilidad_especializado"),
+        "metodo_segmentacion": objeto["segmento"].get("metodo")
+    }
+
+
 def resultado_a_dict(resultado):
 
     registro = resultado["registro_video"]
@@ -35,6 +53,7 @@ def resultado_a_dict(resultado):
             {
                 "id": objeto["id"],
                 **{c: objeto["deteccion"][c] for c in CAMPOS_DETECCION},
+                **_verificacion(objeto),
                 "caracteristicas": objeto["caracteristicas"]
             }
             for objeto in resultado["objetos"]
@@ -83,6 +102,10 @@ def filas_csv_dicts(frames):
 
             for campo in CAMPOS_DETECCION:
                 fila[campo] = objeto[campo]
+
+            for campo in ("origen", "motivo_verificacion", "consenso_coco",
+                          "estabilidad_especializado", "metodo_segmentacion"):
+                fila[campo] = objeto.get(campo)
 
             fila.update(objeto["caracteristicas"])
 

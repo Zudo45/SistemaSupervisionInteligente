@@ -1,1 +1,3 @@
-*.bat text eol=crlf
+# Scripts que corren en Linux (contenedor del servidor): siempre LF
+*.sh text eol=lf
+Dockerfile text eol=lf

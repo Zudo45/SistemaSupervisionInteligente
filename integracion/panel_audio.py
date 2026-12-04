@@ -324,9 +324,17 @@ def _conectar_celular():
     wifi tambien sirve el link local.
     """
 
+    from integracion import despliegue
+
     puerto = URL_AUDIO.rsplit(":", 1)[-1]
     local = f"https://{_ip_local()}:{puerto}/microfono"
-    publico = _link_tunel_audio()
+
+    if despliegue.MODO_SERVIDOR:
+        # VPS: AUDIO tiene su propio subdominio con https valido
+        publico, local = f"{despliegue.URL_AUDIO_PUBLICO}/microfono", None
+    else:
+        publico = _link_tunel_audio()
+
     link = publico or local
 
     a, b = st.columns([1, 1.6], vertical_alignment="center")
@@ -339,7 +347,7 @@ def _conectar_celular():
         else:
             st.caption("Misma wifi: acepta el aviso de seguridad al abrirlo.")
 
-    if publico:
+    if publico and local:
         with st.expander("Link alternativo (misma wifi)"):
             st.code(local, language=None)
             st.caption("Si no abre, el firewall de Windows puede estar bloqueando el puerto 8443: usa el link de arriba.")

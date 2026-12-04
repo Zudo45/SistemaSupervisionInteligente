@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B1220">
+<title>Cámara del dispositivo</title>
+<style>
+  :root {
+    --fondo: #0B1220; --panel: #131C2E; --borde: #1F2A40; --texto: #E2E8F0;
+    --suave: #94A3B8; --acento: #2DD4BF; --acento-osc: #0F766E; --alerta: #F87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--fondo); color: var(--texto);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; justify-content: center; padding: 16px;
+  }
+  main { width: 100%; max-width: 560px; }
+  header {
+    padding: 18px 20px; border-radius: 16px; margin-bottom: 14px;
+    background: linear-gradient(120deg, #0F766E 0%, #134E4A 45%, #131C2E 100%);
+    border: 1px solid var(--borde);
+  }
+  h1 { margin: 0; font-size: 1.35rem; }
+  header p { margin: .25rem 0 0; color: #CCFBF1; font-size: .9rem; }
+  .tarjeta { background: var(--panel); border: 1px solid var(--borde); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  label { display: block; font-size: .8rem; color: var(--suave); margin: 10px 0 4px; }
+  label:first-child { margin-top: 0; }
+  input, select {
+    width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #334155;
+    background: #0F172A; color: var(--texto); font-size: 1rem;
+  }
+  input:focus, select:focus { outline: 2px solid var(--acento); outline-offset: 1px; }
+  button {
+    width: 100%; padding: 14px; border: 0; border-radius: 12px; font-size: 1.05rem; font-weight: 700;
+    background: var(--acento); color: #042F2E; cursor: pointer; margin-top: 12px;
+    transition: transform .08s ease, filter .2s ease;
+  }
+  button:active { transform: scale(.98); }
+  button.detener { background: #334155; color: var(--texto); }
+  button:disabled { filter: grayscale(1) brightness(.7); cursor: default; }
+  .visor { position: relative; border-radius: 14px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; border: 1px solid var(--borde); }
+  video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .espejo { transform: scaleX(-1); }
+  .estado {
+    position: absolute; left: 10px; top: 10px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(15, 23, 42, .75); font-size: .8rem; display: flex; gap: 6px; align-items: center;
+  }
+  .punto { width: 9px; height: 9px; border-radius: 50%; background: var(--suave); }
+  .vivo .punto { background: var(--acento); animation: pulso 1.6s infinite; }
+  .error .punto { background: var(--alerta); }
+  @keyframes pulso { 0% { box-shadow: 0 0 0 0 rgba(45,212,191,.6);} 70% { box-shadow: 0 0 0 8px rgba(45,212,191,0);} 100% { box-shadow: 0 0 0 0 rgba(45,212,191,0);} }
+  .mensaje { font-size: .88rem; color: var(--suave); margin: 10px 2px 0; min-height: 1.3em; }
+  .mensaje.mal { color: var(--alerta); }
+  .aviso { font-size: .78rem; color: var(--suave); line-height: 1.5; }
+  .oculto { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>📷 Cámara de este dispositivo</h1>
+    <p>Sistema de Supervisión Inteligente · comparte la cámara con la página del docente.</p>
+  </header>
+
+  <section class="tarjeta">
+    <label for="nombre">Nombre de este dispositivo</label>
+    <input id="nombre" maxlength="30" autocomplete="off" placeholder="Ej.: Celular de Anderson">
+
+    <div id="bloque-clave">
+      <label for="clave">Clave del docente</label>
+      <input id="clave" type="password" autocomplete="off" placeholder="La clave que entrega el docente">
+    </div>
+
+    <label for="lista">Cámara</label>
+    <select id="lista"><option value="">Cámara trasera (por defecto)</option></select>
+
+    <label for="calidad">Calidad</label>
+    <select id="calidad">
+      <option value="640">Rápida (640 px, menos datos)</option>
+      <option value="960" selected>Normal (960 px)</option>
+      <option value="1280">Alta (1280 px, más datos)</option>
+    </select>
+
+    <button id="boton">Compartir cámara</button>
+    <p id="mensaje" class="mensaje" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="visor">
+    <video id="video" playsinline muted autoplay></video>
+    <div id="estado" class="estado"><span class="punto"></span><span id="texto-estado">Sin compartir</span></div>
+  </section>
+
+  <p class="aviso" style="margin-top:12px">
+    🔒 La imagen solo se envía a este sistema mientras compartes, no se graba de forma continua
+    (solo se guarda una foto cuando hay una alerta) y en la página los rostros se muestran difuminados.
+    Al usarla aceptas los términos y condiciones del sistema (Ley N.° 29733).
+  </p>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const MODO = "__MODO__";            // "servidor" o "local" (lo reemplaza el servidor)
+  const FPS_OBJETIVO = 8;
+  const CALIDAD_JPEG = 0.72;
+
+  const $ = (id) => document.getElementById(id);
+  const video = $("video"), boton = $("boton"), lista = $("lista");
+  const mensaje = $("mensaje"), estado = $("estado"), textoEstado = $("texto-estado");
+
+  const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* sin almacenamiento */ } };
+  const leer = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+
+  // Identificador fijo de este dispositivo (para reconectar con el mismo nombre)
+  let id = leer("ssi_camara_id");
+  if (!id) {
+    id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/[^a-zA-Z0-9-]/g, "").slice(0, 36);
+    guardar("ssi_camara_id", id);
+  }
+
+  const esMovil = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  $("nombre").value = leer("ssi_camara_nombre") || (esMovil ? "Celular" : "Laptop");
+  if (MODO !== "servidor") $("bloque-clave").classList.add("oculto");
+  try { $("clave").value = sessionStorage.getItem("ssi_clave") || ""; } catch (e) { /* nada */ }
+
+  // La página del sistema abre esta con la clave en el fragmento (#k=...),
+  // que nunca se envía al servidor ni queda en registros; se borra al leerla.
+  const fragmento = new URLSearchParams(location.hash.slice(1));
+  if (fragmento.get("k")) {
+    $("clave").value = fragmento.get("k");
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+
+  let flujo = null, activo = false, bloqueoPantalla = null;
+  const lienzo = document.createElement("canvas");
+  const ctx = lienzo.getContext("2d");
+
+  function avisar(texto, mal = false) {
+    mensaje.textContent = texto;
+    mensaje.classList.toggle("mal", mal);
+  }
+
+  function ponerEstado(texto, clase) {
+    textoEstado.textContent = texto;
+    estado.className = "estado " + (clase || "");
+  }
+
+  async function llenarCamaras() {
+    try {
+      const dispositivos = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+      const elegido = lista.value;
+      lista.innerHTML = '<option value="">Cámara trasera (por defecto)</option>';
+      dispositivos.forEach((d, i) => {
+        const op = document.createElement("option");
+        op.value = d.deviceId;
+        op.textContent = d.label || ("Cámara " + (i + 1));
+        lista.appendChild(op);
+      });
+      lista.value = elegido;
+    } catch (e) { /* el navegador no deja listar: queda la opcion por defecto */ }
+  }
+
+  async function abrirCamara() {
+    const ancho = parseInt($("calidad").value, 10);
+    const video_ = lista.value
+      ? { deviceId: { exact: lista.value }, width: { ideal: ancho } }
+      : { facingMode: { ideal: "environment" }, width: { ideal: ancho } };
+    flujo = await navigator.mediaDevices.getUserMedia({ video: video_, audio: false });
+    video.srcObject = flujo;
+    const ajustes = flujo.getVideoTracks()[0].getSettings();
+    video.classList.toggle("espejo", ajustes.facingMode === "user");
+    await video.play();
+    llenarCamaras();
+  }
+
+  function cerrarCamara() {
+    if (flujo) flujo.getTracks().forEach(t => t.stop());
+    flujo = null;
+    video.srcObject = null;
+  }
+
+  function fotogramaJPEG() {
+    const ancho = Math.min(parseInt($("calidad").value, 10), video.videoWidth || 640);
+    const alto = Math.round(ancho * (video.videoHeight || 480) / (video.videoWidth || 640));
+    lienzo.width = ancho; lienzo.height = alto;
+    ctx.drawImage(video, 0, 0, ancho, alto);
+    return new Promise(res => lienzo.toBlob(res, "image/jpeg", CALIDAD_JPEG));
+  }
+
+  async function enviarBucle() {
+    let enviados = 0, inicio = performance.now(), fallos = 0;
+    const nombre = encodeURIComponent($("nombre").value.trim() || "Dispositivo");
+    const clave = $("clave").value.trim();
+
+    while (activo) {
+      const t0 = performance.now();
+      try {
+        const blob = await fotogramaJPEG();
+        if (!blob) throw new Error("sin imagen");
+        const r = await fetch(`camara/fotograma?id=${id}&nombre=${nombre}`, {
+          method: "POST", body: blob, cache: "no-store",
+          headers: { "Content-Type": "image/jpeg", "X-Clave": clave }
+        });
+        if (r.status === 403) { detener("Clave incorrecta. Pídele la clave al docente.", true); return; }
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        enviados++; fallos = 0;
+        const fps = enviados / ((performance.now() - inicio) / 1000);
+        ponerEstado(`Compartiendo · ${fps.toFixed(1)} fps`, "vivo");
+        if (enviados === 1) avisar("✅ Conectada. En la página, sección Video, elige este dispositivo como cámara.");
+      } catch (e) {
+        fallos++;
+        ponerEstado("Reconectando…", "error");
+        if (fallos === 5) avisar("La conexión está fallando. Revisa el internet del dispositivo.", true);
+        await new Promise(r => setTimeout(r, 800));
+      }
+      const espera = 1000 / FPS_OBJETIVO - (performance.now() - t0);
+      if (espera > 0) await new Promise(r => setTimeout(r, espera));
+    }
+  }
+
+  async function iniciar() {
+    if (!window.isSecureContext || !navigator.mediaDevices) {
+      avisar("El navegador solo permite la cámara en páginas seguras (https o localhost).", true);
+      return;
+    }
+    if (MODO === "servidor" && !$("clave").value.trim()) {
+      avisar("Escribe la clave del docente.", true);
+      $("clave").focus();
+      return;
+    }
+    guardar("ssi_camara_nombre", $("nombre").value.trim());
+    try { sessionStorage.setItem("ssi_clave", $("clave").value.trim()); } catch (e) { /* nada */ }
+
+    boton.disabled = true;
+    avisar("Pidiendo permiso para usar la cámara…");
+    try {
+      await abrirCamara();
+    } catch (e) {
+      boton.disabled = false;
+      avisar("No se pudo abrir la cámara: " + (e.name === "NotAllowedError" ? "permiso denegado." : e.message), true);
+      return;
+    }
+    activo = true;
+    boton.textContent = "Dejar de compartir";
+    boton.classList.add("detener");
+    boton.disabled = false;
+    try { bloqueoPantalla = await navigator.wakeLock?.request("screen"); } catch (e) { /* opcional */ }
+    enviarBucle();
+  }
+
+  function detener(texto, mal = false) {
+    activo = false;
+    cerrarCamara();
+    boton.textContent = "Compartir cámara";
+    boton.classList.remove("detener");
+    boton.disabled = false;
+    ponerEstado("Sin compartir", "");
+    avisar(texto || "Se dejó de compartir la cámara.", mal);
+    try { bloqueoPantalla && bloqueoPantalla.release(); } catch (e) { /* nada */ }
+  }
+
+  boton.addEventListener("click", () => activo ? detener() : iniciar());
+  lista.addEventListener("change", async () => { if (activo) { cerrarCamara(); await abrirCamara(); } });
+  $("calidad").addEventListener("change", async () => { if (activo) { cerrarCamara(); await abrirCamara(); } });
+  document.addEventListener("visibilitychange", async () => {
+    if (activo && document.visibilityState === "visible") {
+      try { bloqueoPantalla = await navigator.wakeLock?.request("screen"); } catch (e) { /* nada */ }
+    }
+  });
+})();
+</script>
+</body>
+</html>

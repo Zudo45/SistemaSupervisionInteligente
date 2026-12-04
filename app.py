@@ -34,11 +34,15 @@ from modulo_imagen.segmentacion import aislar_objeto
 from modulo_imagen.mejoramiento import ampliar
 from modulo_imagen import vigilante
 from modulo_imagen.verificacion import emparejar
-from integracion.camara_video import SesionCamara, TIEMPO_ALERTA, es_no_permitido
+from integracion.camara_video import (
+    SesionCamara, TIEMPO_ALERTA, es_no_permitido, FUENTE_LOCAL, PREFIJO_REMOTA, nombre_fuente
+)
 from integracion import prediccion as integracion_prediccion
 from integracion.panel_audio import mostrar_modulo_audio, lista_asistencia
 from integracion.seguimiento import mostrar_seguimiento
 from integracion import privacidad
+from integracion import despliegue
+from integracion import camaras_remotas
 from modulo_imagen.visualizacion import (
     dibujar_video,
     superponer_mascara,
@@ -118,7 +122,11 @@ def datos_tunel():
     Link publico y clave del modo publico, solo si sigue activo. Si la
     ventana de INICIAR.bat se cerro, el archivo queda con un
     link muerto (error 1033 de Cloudflare): se descarta.
+    En el servidor (VPS) no hay tunel: la pagina ya tiene su dominio.
     """
+
+    if despliegue.MODO_SERVIDOR:
+        return None
 
     try:
         with open(RUTA_TUNEL, "r", encoding="utf-8") as f:
@@ -137,6 +145,13 @@ def datos_tunel():
 
 
 def es_visita_remota():
+    """
+    En el servidor todos entran por internet. En local, solo las visitas
+    que llegan por el tunel de Cloudflare.
+    """
+
+    if despliegue.MODO_SERVIDOR:
+        return True
 
     cabeceras = st.context.headers
     host = cabeceras.get("Host", "")
@@ -144,7 +159,89 @@ def es_visita_remota():
     return bool(cabeceras.get("Cf-Connecting-Ip")) or host.endswith(".trycloudflare.com")
 
 
+def es_anfitrion():
+    """
+    Quien maneja la camara y borra capturas: en local, la laptop donde
+    corre la pagina; en el servidor, quien entro con la clave del docente.
+    """
+
+    if despliegue.MODO_SERVIDOR:
+        return st.session_state.get("rol") == "docente"
+
+    return st.context.ip_address in (None, "127.0.0.1", "::1") and not es_visita_remota()
+
+
+# Freno de intentos en el servidor: 10 claves erradas en 15 min por IP
+INTENTOS_MAXIMOS = 10
+VENTANA_INTENTOS_SEG = 15 * 60
+
+
+@st.cache_resource
+def _intentos_fallidos():
+
+    return {}
+
+
+def _ip_visitante():
+
+    reenviada = st.context.headers.get("X-Forwarded-For", "")
+
+    return reenviada.split(",")[0].strip() or (st.context.ip_address or "?")
+
+
+def _bloqueado(ip):
+
+    ahora = datetime.now().timestamp()
+    fallos = [t for t in _intentos_fallidos().get(ip, []) if ahora - t < VENTANA_INTENTOS_SEG]
+    _intentos_fallidos()[ip] = fallos
+
+    return len(fallos) >= INTENTOS_MAXIMOS
+
+
+def pedir_clave_servidor():
+    """
+    VPS: se entra con la clave del docente (maneja todo) o con la de
+    visita (solo mira).
+    """
+
+    if st.session_state.get("rol"):
+        return
+
+    _, centro, _ = st.columns([1, 1.2, 1])
+
+    with centro:
+
+        st.markdown("<div style='height:10vh'></div>", unsafe_allow_html=True)
+        st.markdown("## :material/lock: Sistema de Supervisión Inteligente")
+        st.caption("Ingresa la clave del docente para manejar el sistema, o la clave de visita para solo mirar.")
+
+        with st.form("clave_servidor"):
+
+            clave = st.text_input("Clave", type="password")
+
+            if st.form_submit_button("Ingresar", width="stretch", type="primary"):
+
+                ip = _ip_visitante()
+
+                if _bloqueado(ip):
+                    st.error("Demasiados intentos. Espera 15 minutos.")
+                else:
+                    rol = despliegue.rol_de_clave(clave)
+                    if rol:
+                        st.session_state["rol"] = rol
+                        st.session_state["clave_acceso"] = clave.strip()
+                        st.rerun()
+                    _intentos_fallidos().setdefault(ip, []).append(datetime.now().timestamp())
+                    st.error("Clave incorrecta")
+
+    st.stop()
+
+
 def pedir_clave():
+
+    if despliegue.MODO_SERVIDOR:
+        pedir_clave_servidor()
+        return
 
     tunel = datos_tunel()
 
@@ -174,12 +271,44 @@ def pedir_clave():
     st.stop()
 
 
+@st.cache_resource
+def obtener_sesion():
+    """
+    Sesion de camara compartida por todos los que abren la pagina.
+    """
+
+    sesion = SesionCamara()
+
+    # Con INICIAR.bat la camara de la laptop anfitriona arranca sola
+    if os.environ.get("SSI_AUTOCAMARA") == "1":
+        sesion.iniciar()
+
+    return sesion
+
+
+# En el servidor el video y la pagina /camara de los dispositivos deben
+# estar listos desde que alguien abre la pagina (aun en el login)
+if despliegue.MODO_SERVIDOR:
+    obtener_sesion()
+
 pedir_clave()
 
 # Terminos y condiciones (Ley 29733): sin aceptar no se usa el sistema
-privacidad.pedir_consentimiento(
-    st.context.ip_address in (None, "127.0.0.1", "::1") and not es_visita_remota()
-)
+privacidad.pedir_consentimiento(es_anfitrion())
+
+
+def clave_de_la_sesion():
+    """
+    Clave que va en los links del video y del medidor de audio
+    (servidor: la de quien entro; tunel: la del tunel).
+    """
+
+    if despliegue.MODO_SERVIDOR:
+        return st.session_state.get("clave_acceso", "")
+
+    tunel = datos_tunel()
+
+    return tunel["clave"] if tunel else ""
 
 
 # ============================================================
@@ -441,7 +570,10 @@ def mostrar_analisis(resultado, clave):
         st.caption(
             "El mismo modelo de VIDEO se ejecuta sobre la imagen que recibe IMAGEN (antes) "
             "y sobre la imagen procesada (despues). Cada objeto que VIDEO entrego se busca "
-            "en ambas: confirmada, no confirmada, recuperada o no detectada."
+            "en ambas: confirmada, no confirmada, recuperada o no detectada. Los telefonos "
+            "ademas se comprueban con un segundo modelo (YOLO COCO) y con vistas en espejo "
+            "y a mas resolucion: si es una falsa alarma (pizarra, ventana, ropa) queda "
+            "descartada y no pasa a PREDICCION; si VIDEO no vio uno, IMAGEN lo agrega."
         )
 
         c1, c2 = st.columns(2)
@@ -540,9 +672,7 @@ with st.sidebar:
     )
 
     st.divider()
-    privacidad.control_difuminado(
-        st.context.ip_address in (None, "127.0.0.1", "::1") and not es_visita_remota()
-    )
+    privacidad.control_difuminado(es_anfitrion())
 
     segmentacion = "grabcut"
 
@@ -557,6 +687,19 @@ with st.sidebar:
         )
 
     tunel = datos_tunel()
+
+    if despliegue.MODO_SERVIDOR:
+        st.divider()
+        rol = st.session_state.get("rol")
+        st.markdown("**Acceso**")
+        st.caption(":material/school: Docente · maneja la cámara" if rol == "docente"
+                   else ":material/visibility: Visita · solo mira")
+        if despliegue.DOMINIO:
+            st.code(f"https://{despliegue.DOMINIO}", language=None)
+        if st.button("Salir", icon=":material/logout:", width="stretch"):
+            for clave in ("rol", "clave_acceso", "terminos_ok"):
+                st.session_state.pop(clave, None)
+            st.rerun()
 
     if not es_visita_remota():
         st.divider()
@@ -582,29 +725,6 @@ opciones_clave = tuple(sorted({**OPCIONES_POR_DEFECTO, **opciones}.items()))
 # ============================================================
 # MODULO VIDEO
 # ============================================================
-
-@st.cache_resource
-def obtener_sesion():
-    """
-    Sesion de camara compartida por todos los que abren la pagina.
-    """
-
-    sesion = SesionCamara()
-
-    # Con INICIAR.bat la camara de la laptop anfitriona arranca sola
-    if os.environ.get("SSI_AUTOCAMARA") == "1":
-        sesion.iniciar()
-
-    return sesion
-
-
-def es_anfitrion():
-    """
-    Solo la laptop donde corre la pagina puede manejar la camara.
-    """
-
-    return st.context.ip_address in (None, "127.0.0.1", "::1") and not es_visita_remota()
-
 
 NOMBRES_OBJETO = {
     "telefono": "Teléfono",
@@ -864,6 +984,135 @@ def lista_de_capturas():
         st.rerun()
 
 
+def url_servidor_video():
+    """
+    Direccion del servidor de video tal como la ve el navegador:
+    servidor (VPS) -> mismo dominio + prefijo; tunel -> link de Cloudflare;
+    local -> misma IP/nombre con el que se abrio la pagina.
+    """
+
+    if despliegue.MODO_SERVIDOR:
+        return despliegue.URL_VIDEO_PUBLICO
+
+    tunel = datos_tunel()
+
+    if es_visita_remota() and tunel:
+        return tunel["video"]
+
+    host = st.context.headers.get("Host", "localhost").split(":")[0]
+
+    return f"http://{host}:{obtener_sesion().video.puerto}"
+
+
+def con_clave(url):
+
+    clave = clave_de_la_sesion()
+
+    return f"{url}?k={clave}" if clave and (despliegue.MODO_SERVIDOR or es_visita_remota()) else url
+
+
+def _qr_png(texto):
+
+    import io
+    import qrcode
+
+    imagen = qrcode.make(texto, border=1, box_size=6)
+    salida = io.BytesIO()
+    imagen.save(salida, format="PNG")
+
+    return salida.getvalue()
+
+
+def link_pagina_camara():
+    """
+    Link de la pagina /camara para los dispositivos. Para que el celular
+    pueda usar su camara, el link debe ser https (servidor o tunel).
+    """
+
+    if despliegue.MODO_SERVIDOR:
+        dominio = despliegue.DOMINIO or st.context.headers.get("Host", "")
+        return f"https://{dominio}{despliegue.URL_VIDEO_PUBLICO}/camara"
+
+    tunel = datos_tunel()
+
+    if tunel and tunel.get("video"):
+        return f"{tunel['video']}/camara"
+
+    return f"http://localhost:{obtener_sesion().video.puerto}/camara"
+
+
+@st.fragment(run_every=2.0)
+def elegir_camara():
+    """
+    El docente elige que camara usa VIDEO: la de esta computadora (solo
+    en local) o la de un dispositivo conectado.
+    """
+
+    sesion = obtener_sesion()
+    opciones = [] if despliegue.MODO_SERVIDOR else [FUENTE_LOCAL]
+    opciones += [f"{PREFIJO_REMOTA}{c['id']}" for c in camaras_remotas.activas()]
+
+    if sesion.fuente and sesion.fuente not in opciones:
+        opciones.append(sesion.fuente)  # la elegida se mantiene aunque se desconecte un momento
+
+    if not opciones:
+        st.info("Aún no hay cámaras conectadas. Abre **Conectar la cámara de un dispositivo** "
+                "en este equipo o en un celular.", icon=":material/videocam_off:")
+        return
+
+    def etiqueta(fuente):
+        icono = "💻" if fuente == FUENTE_LOCAL else "📱"
+        conectada = fuente == FUENTE_LOCAL or any(
+            f"{PREFIJO_REMOTA}{c['id']}" == fuente for c in camaras_remotas.activas())
+        return f"{icono} {nombre_fuente(fuente)}" + ("" if conectada else " (desconectada)")
+
+    elegida = st.selectbox(
+        "Cámara que vigila el aula", opciones,
+        index=opciones.index(sesion.fuente) if sesion.fuente in opciones else 0,
+        format_func=etiqueta, disabled=not es_anfitrion(), key="fuente_camara"
+    )
+
+    if es_anfitrion() and elegida != sesion.fuente:
+        estaba_activa = sesion.activa
+        if estaba_activa:
+            sesion.detener()
+        sesion.fuente = elegida
+        if estaba_activa:
+            sesion.iniciar()
+        st.rerun()
+
+
+def conectar_dispositivo():
+    """
+    Link, boton y QR para que un dispositivo comparta su camara.
+    """
+
+    link = link_pagina_camara()
+    clave = clave_de_la_sesion() if despliegue.MODO_SERVIDOR else ""
+
+    with st.expander("Conectar la cámara de un dispositivo (laptop, celular…)", icon=":material/add_a_photo:"):
+
+        a, b = st.columns([1.6, 1], vertical_alignment="center")
+
+        with a:
+            st.markdown(
+                "1. En el dispositivo abre el link o escanea el QR.\n"
+                "2. Da permiso a la cámara y pulsa **Compartir cámara**.\n"
+                "3. Aquí, elige ese dispositivo en **Cámara que vigila el aula** e inicia la cámara."
+            )
+            st.code(link, language=None)
+            st.link_button("Usar la cámara de este dispositivo", link + (f"#k={clave}" if clave else ""),
+                           icon=":material/open_in_new:", width="stretch", type="primary")
+            if despliegue.MODO_SERVIDOR:
+                st.caption("En el celular se pide la **clave del docente**.")
+            elif not datos_tunel():
+                st.caption("Sin link público, solo esta laptop puede compartir su cámara "
+                           "(el celular necesita https: inicia con INICIAR.bat).")
+
+        with b:
+            st.image(_qr_png(link), caption="Escanéalo con el celular", width=180)
+
+
 def mostrar_modulo_video():
 
     t1, t2 = st.columns([3, 2], vertical_alignment="bottom")
@@ -875,11 +1124,20 @@ def mostrar_modulo_video():
     sesion = obtener_sesion()
     st.session_state["camara_activa"] = sesion.activa
 
+    f1, f2 = st.columns([1.4, 1], vertical_alignment="bottom")
+
+    with f1:
+        elegir_camara()
+
     if es_anfitrion():
-        sesion.aula = st.text_input(
+        sesion.aula = f2.text_input(
             "Aula (se muestra en el video; vacío = no mostrar)", value=sesion.aula,
             max_chars=30
         ).strip()
+        conectar_dispositivo()
+
+    if sesion.error and not sesion.activa:
+        st.warning(sesion.error, icon=":material/warning:")
 
     with t2:
 
@@ -908,15 +1166,8 @@ def mostrar_modulo_video():
             estado_en_vivo()
 
         if sesion.video.puerto:
-            # Flujo MJPEG servido por la laptop de la pagina, con el mismo
-            # nombre/IP con el que se abrio la pagina
-            tunel = datos_tunel()
-
-            if es_visita_remota() and tunel:
-                fuente = f"{tunel['video']}/video.mjpg?k={tunel['clave']}"
-            else:
-                host = st.context.headers.get("Host", "localhost").split(":")[0]
-                fuente = f"http://{host}:{sesion.video.puerto}/video.mjpg"
+            # Flujo MJPEG del servidor de video (local, tunel o dominio del VPS)
+            fuente = con_clave(f"{url_servidor_video()}/video.mjpg")
 
             st.markdown(
                 f"<img style='width:100%;border-radius:10px' src='{fuente}'>",
@@ -1307,21 +1558,13 @@ if modulo == "PRIVACIDAD":
 def url_nivel_audio():
     """
     Direccion del medidor en vivo: la sirve el mismo servidor del video
-    (local, misma red o tunel publico con clave).
+    (local, misma red, tunel publico o dominio del VPS, con clave).
     """
 
-    puerto = obtener_sesion().video.puerto
-
-    if not puerto:
+    if not obtener_sesion().video.puerto:
         return None
 
-    tunel = datos_tunel()
-
-    if es_visita_remota() and tunel:
-        return f"{tunel['video']}/nivel.json?k={tunel['clave']}"
-
-    host = st.context.headers.get("Host", "localhost").split(":")[0]
-    return f"http://{host}:{puerto}/nivel.json"
+    return con_clave(f"{url_servidor_video()}/nivel.json")
 
 
 if modulo == "AUDIO":

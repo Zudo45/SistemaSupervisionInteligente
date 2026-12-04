@@ -69,6 +69,23 @@ Forma de trabajo:
 - Cada inicio da un link y una clave **nuevos**. Al cerrar la ventana negra, todo se apaga (el link viejo da error 1033).
 - Mientras haya celulares conectados, el micrófono de la laptop se pausa solo.
 
+## En internet (servidor)
+
+El sistema también corre en un servidor con dominio propio: **https://aula-inteligente-upao.duckdns.org** (sin Cloudflare ni laptop encendida).
+
+- **Claves:** la del **docente** maneja todo (cámara, borrar capturas); la de **visita** solo mira. Están en el `.env` del servidor, nunca en el repositorio. Tras 10 claves erradas se bloquea 15 min.
+- **AUDIO:** los celulares abren **https://audio.aula-inteligente-upao.duckdns.org/microfono** (con certificado válido, sin aviso de seguridad).
+- **Cámara de cualquier dispositivo:** en **Video → Conectar la cámara de un dispositivo** está el link y el QR. El celular o la laptop abre esa página, pone la clave del docente y pulsa **Compartir cámara**. Luego, en **Cámara que vigila el aula**, se elige ese dispositivo e **Iniciar cámara**. La detección de VIDEO no cambia: solo cambia de dónde llega la imagen.
+- En local (`INICIAR.bat`) también se puede: se elige entre la cámara de la laptop y los dispositivos conectados.
+
+Archivos: `Dockerfile`, `docker-compose.vps.yml`, `docker/`, `.env.vps.ejemplo`, `integracion/despliegue.py` (modo servidor y roles), `integracion/camaras_remotas.py` y `integracion/estaticos/camara.html`.
+
+Actualizar el servidor: copiar el proyecto a `/opt/aula-inteligente/app` y ejecutar `docker compose build && docker compose up -d` en `/opt/aula-inteligente`.
+
+## IMAGEN: detección del celular
+
+IMAGEN ahora comprueba cada teléfono que reporta VIDEO con un segundo modelo (YOLO COCO) y con vistas en espejo y a más resolución. En las 28 alertas reales descartó las **10 falsas alarmas** (pizarra, ventana, ropa), mantuvo los **9 teléfonos reales** y encontró **2** que VIDEO no vio: la precisión pasó de 47 % a 100 %. La segmentación sigue la forma del teléfono sin la mano. Detalle en [`imagen/README.md`](imagen/README.md).
+
 ## Datos y privacidad
 
 Las capturas de las alarmas (`video/alertas/`), los resultados generados (`resultados/`), las **voces grabadas** (`audio/registro_voces/grabaciones/`) y la **lista de alumnos** (`audio/docs/estudiantes.csv`) **no se suben** al repositorio (ver `.gitignore`), porque son datos personales. Quien clone el repositorio debe registrar las voces en su laptop (`audio/registro_voces/`).

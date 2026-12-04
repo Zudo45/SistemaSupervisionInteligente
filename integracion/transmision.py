@@ -16,8 +16,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2
 import numpy as np
 
+from integracion import camaras_remotas, despliegue
+
 
 PUERTO_VIDEO = 8502
+PAGINA_CAMARA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "estaticos", "camara.html")
 FPS_TRANSMISION = 10
 FRONTERA = "fotograma"
 
@@ -57,6 +60,49 @@ def clave_valida(ruta):
     consulta = parse_qs(urlparse(ruta).query)
 
     return consulta.get("k", [""])[0].upper() == clave
+
+
+def _clave_tunel():
+
+    try:
+        with open(RUTA_TUNEL, "r", encoding="utf-8") as f:
+            return json.load(f)["clave"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def puede_ver(manejador):
+    """
+    Video y medidor de audio: en el servidor, con clave de docente o de
+    visita; en local, libre salvo por el tunel (clave del tunel).
+    """
+
+    if despliegue.MODO_SERVIDOR:
+        consulta = parse_qs(urlparse(manejador.path).query)
+        return despliegue.clave_puede_ver(consulta.get("k", [""])[0])
+
+    if manejador.headers.get("Cf-Connecting-Ip"):
+        return clave_valida(manejador.path)
+
+    return True
+
+
+def puede_transmitir(manejador):
+    """
+    Enviar la camara de un dispositivo: en el servidor solo el docente;
+    en local, libre en la laptop/wifi y con la clave del tunel por internet.
+    """
+
+    clave = manejador.headers.get("X-Clave", "")
+
+    if despliegue.MODO_SERVIDOR:
+        return despliegue.clave_puede_transmitir(clave)
+
+    if manejador.headers.get("Cf-Connecting-Ip"):
+        esperada = _clave_tunel()
+        return bool(esperada) and clave.strip().upper() == esperada
+
+    return True
 
 
 _cache_nivel = {"t": 0.0, "datos": {"canales": []}}
@@ -112,7 +158,7 @@ class ServidorVideo:
                 pagina (se consulta ~12 veces por segundo).
                 """
 
-                if self.headers.get("Cf-Connecting-Ip") and not clave_valida(self.path):
+                if not puede_ver(self):
                     self.send_response(403)
                     self.end_headers()
                     return
@@ -126,10 +172,74 @@ class ServidorVideo:
                 self.end_headers()
                 self.wfile.write(cuerpo)
 
+            def _responder(self, codigo, cuerpo=b"", tipo="text/plain; charset=utf-8"):
+
+                self.send_response(codigo)
+                self.send_header("Content-Type", tipo)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+
+            def _pagina_camara(self):
+                """
+                Pagina para usar la camara de este dispositivo.
+                """
+
+                try:
+                    with open(PAGINA_CAMARA, "rb") as f:
+                        cuerpo = f.read()
+                except OSError:
+                    self._responder(500, b"Falta integracion/estaticos/camara.html")
+                    return
+
+                # En el servidor la pagina pide la clave del docente; por
+                # el tunel, la clave del tunel; en la laptop/wifi, nada.
+                modo = "servidor" if despliegue.MODO_SERVIDOR or self.headers.get("Cf-Connecting-Ip") else "local"
+                self._responder(200, cuerpo.replace(b"__MODO__", modo.encode()), "text/html; charset=utf-8")
+
+            def do_POST(self):
+                """
+                POST /camara/fotograma?id=...&nombre=...  (cuerpo: JPEG)
+                """
+
+                if not self.path.startswith("/camara/fotograma"):
+                    self._responder(404)
+                    return
+
+                if not puede_transmitir(self):
+                    self._responder(403, b"Clave incorrecta")
+                    return
+
+                try:
+                    largo = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    largo = 0
+
+                if largo <= 0 or largo > camaras_remotas.MAX_BYTES_FOTOGRAMA:
+                    self._responder(413, b"Fotograma invalido")
+                    return
+
+                consulta = parse_qs(urlparse(self.path).query)
+                aceptado = camaras_remotas.publicar(
+                    consulta.get("id", [""])[0],
+                    consulta.get("nombre", [""])[0],
+                    self.rfile.read(largo)
+                )
+
+                if aceptado:
+                    self._responder(200, b"ok")
+                else:
+                    self._responder(409, b"No se acepto el fotograma")
+
             def do_GET(self):
 
                 if self.path.startswith("/nivel.json"):
                     self._nivel()
+                    return
+
+                if self.path.split("?")[0] in ("/camara", "/camara/"):
+                    self._pagina_camara()
                     return
 
                 if not self.path.startswith("/video.mjpg"):
@@ -137,8 +247,8 @@ class ServidorVideo:
                     self.end_headers()
                     return
 
-                # Por internet (tunel) se exige la clave en el link
-                if self.headers.get("Cf-Connecting-Ip") and not clave_valida(self.path):
+                # En el servidor o por el tunel se exige la clave en el link
+                if not puede_ver(self):
                     self.send_response(403)
                     self.end_headers()
                     return
